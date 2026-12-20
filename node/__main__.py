@@ -12,6 +12,7 @@ from urllib.request import urlopen
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from .auth import AuthStore
 from .ledger import FREE_PUBLICATION_VERSION, EMPTY, GENESIS, HEX, LOCK, NET, Ledger, digest, encode, require, signed, validate_header
 from .prekeys import PreKeyStore
 from .ratelimit import RateLimiter
@@ -78,7 +79,7 @@ def sync(chain, peer, max_reorg=DEFAULT_MAX_REORG):
 class Archive(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, chain, mib_hour, prekeys_path=None, rate_limit_minute=120):
+    def __init__(self, address, chain, mib_hour, prekeys_path=None, rate_limit_minute=120, signer=None):
         self.chain = chain
         self.budget = mib_hour * 1024**2
         self.started = time.monotonic()
@@ -87,12 +88,14 @@ class Archive(ThreadingHTTPServer):
         self.relay = {}
         self.relay_seq = 0
         self.prekeys = PreKeyStore(prekeys_path or (chain.path.parent / "prekeys.sqlite"))
+        self.auth = AuthStore(chain.path.parent / "auth.sqlite", signer or Ed25519PrivateKey.generate())
         self.limiter = RateLimiter(rate_limit_minute)
         super().__init__(address, API)
 
     def server_close(self):
         super().server_close()
         self.prekeys.close()
+        self.auth.close()
 
 
 class API(BaseHTTPRequestHandler):
@@ -175,13 +178,19 @@ class API(BaseHTTPRequestHandler):
                 }
             elif len(route) == 2 and route[0] == "prekeys" and HEX.fullmatch(route[1]):
                 result = self.server.prekeys.fetch(route[1])
+            elif len(route) == 3 and route[0] == "auth" and route[1] == "status" and HEX.fullmatch(route[2]):
+                result = self.server.auth.status(route[2])
             else:
                 raise ValueError("unknown route")
         return result
 
     def write_route(self, path, tx):
         clean_path = path[3:] if path.startswith("/v1/") else path
-        require(clean_path in {"/submit", "/relay", "/prekeys"}, "unknown route")
+        require(clean_path in {"/submit", "/relay", "/prekeys", "/auth/request", "/auth/verify"}, "unknown route")
+        if clean_path == "/auth/request":
+            return self.server.auth.request_code(tx)
+        if clean_path == "/auth/verify":
+            return self.server.auth.verify_code(tx)
         if clean_path == "/prekeys":
             return self.server.prekeys.publish(tx)
         require(tx != EMPTY, "local mining only")
@@ -348,6 +357,7 @@ def main():
         args.upload_mib_hour,
         prekeys_path=args.data / "prekeys.sqlite",
         rate_limit_minute=args.rate_limit_minute,
+        signer=key,
     )
     peers = [p.rstrip("/") for p in args.peer]
     for peer in peers:
