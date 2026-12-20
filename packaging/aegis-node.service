@@ -1,0 +1,22 @@
+[Unit]
+Description=Aegis testnet archive node
+After=network.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=aegis-node
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/aegis-node
+EnvironmentFile=/etc/default/aegis-node
+ExecStart=/opt/aegis-node/current/bin/aegis-node --data /var/lib/aegis-node --listen ${AEGIS_LISTEN} --port ${AEGIS_PORT} $AEGIS_EXTRA_ARGS
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

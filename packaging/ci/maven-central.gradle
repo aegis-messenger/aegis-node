@@ -1,0 +1,21 @@
+// Hosted runners share Maven Central IP rate limits. Its Google Cloud mirror
+// serves the same Central coordinates. Google Maven and the Plugin Portal are
+// still required for Android artifacts and Gradle plugin marker modules.
+def centralMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+gradle.beforeSettings { settings ->
+    settings.pluginManagement.repositories {
+        google()
+        maven { url = centralMirror }
+        gradlePluginPortal()
+    }
+    settings.dependencyResolutionManagement.repositories.maven { url = centralMirror }
+}
+gradle.beforeProject { project ->
+    [project.buildscript.repositories, project.repositories].each { repositories ->
+        repositories.whenObjectAdded { repo ->
+            if (repo instanceof MavenArtifactRepository && repo.name == 'MavenRepo') {
+                repo.url = centralMirror
+            }
+        }
+    }
+}

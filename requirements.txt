@@ -1,0 +1,2 @@
+cryptography>=41,<49
+wsproto>=1.2,<2

@@ -1,0 +1,8 @@
+[Unit]
+Description=Check for a newer stable Aegis archive node release
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/aegis-node/current/bin/python /opt/aegis-node/update-node.py

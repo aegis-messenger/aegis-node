@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aegis-node"
+version = "1.0.0"
+description = "Aegis 1.0.0 decentralized archive node with WebSocket /ws and X3DH PreKey relay"
+requires-python = ">=3.10"
+dynamic = ["dependencies"]
+
+[project.scripts]
+aegis-node = "node.__main__:main"
+
+[tool.setuptools]
+packages = ["node"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}

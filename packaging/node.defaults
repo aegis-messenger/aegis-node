@@ -1,0 +1,7 @@
+# Aegis testnet archive node. Restart aegis-node after editing this file.
+AEGIS_LISTEN=127.0.0.1
+AEGIS_PORT=8787
+# Example: --peer https://your-peer.example --disk-mb 2048 --upload-mib-hour 512
+AEGIS_EXTRA_ARGS=
+# Optional recipient for new proof-of-work rewards.
+AEGIS_REWARD_ADDRESS=

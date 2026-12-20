@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for Aegis node updates daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
