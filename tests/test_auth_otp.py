@@ -30,6 +30,7 @@ class AuthOtpTests(unittest.TestCase):
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
+        self.chain.db.close()
         self.tmp.cleanup()
 
     def _get(self, path):

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   node:
@@ -37,3 +37,34 @@ jobs:
           name: aegis-node-${{ matrix.name }}
           path: dist/aegis-node*
           if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [node]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+      - name: Prepare node release binaries and SHA256SUMS
+        shell: bash
+        run: |
+          set -eu
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p release-files
+          for dir in all-artifacts/aegis-node-*; do
+            plat="$(basename "$dir" | sed 's/^aegis-node-//')"
+            for f in "$dir"/*; do
+              ext=""
+              [[ "$f" == *.exe ]] && ext=".exe"
+              cp "$f" "release-files/aegis-node-${VER}-${plat}${ext}"
+            done
+          done
+          (cd release-files && sha256sum * > SHA256SUMS)
+          ls -lh release-files/
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: "Aegis Node ${{ github.ref_name }}"
+          files: release-files/*
+          generate_release_notes: true

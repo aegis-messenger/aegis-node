@@ -28,6 +28,7 @@ class SecurityHeadersTests(unittest.TestCase):
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
+        self.chain.db.close()
         self.tmp.cleanup()
 
     def test_hardened_http_security_headers_present(self):

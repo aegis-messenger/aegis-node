@@ -30,6 +30,7 @@ class NodeApiV1Tests(unittest.TestCase):
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
+        self.chain.db.close()
         self.tmp.cleanup()
 
     def _get(self, path):
@@ -48,7 +49,7 @@ class NodeApiV1Tests(unittest.TestCase):
 
     def test_v1_info_exposes_version_and_features(self):
         info = self._get("/v1/info")
-        self.assertEqual(info["nodeVersion"], "1.0.0")
+        self.assertEqual(info["nodeVersion"], "1.1.0")
         self.assertEqual(info["apiVersion"], 1)
         self.assertIn("ws", info["features"])
         self.assertIn("prekeys-v1", info["features"])
@@ -126,7 +127,7 @@ class NodeApiV1Tests(unittest.TestCase):
         )
         health = self._get("/v1/health")
         self.assertTrue(health["ok"])
-        self.assertEqual(health["nodeVersion"], "1.0.0")
+        self.assertEqual(health["nodeVersion"], "1.1.0")
         self.assertEqual(health["prekeyAccounts"], 1)
 
         # Restart Archive on the same data directory and confirm SQLite prekeys survived

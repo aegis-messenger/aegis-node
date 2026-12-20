@@ -17,7 +17,7 @@ from .ledger import FREE_PUBLICATION_VERSION, EMPTY, GENESIS, HEX, LOCK, NET, Le
 from .prekeys import PreKeyStore
 from .ratelimit import RateLimiter
 
-NODE_VERSION = "1.0.0"
+NODE_VERSION = "1.1.0"
 LIMIT = 300_000
 PAGE = 128
 DEFAULT_MAX_REORG = 64
