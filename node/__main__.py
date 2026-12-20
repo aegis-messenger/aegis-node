@@ -10,16 +10,16 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .ledger import FREE_PUBLICATION_VERSION, EMPTY, GENESIS, HEX, LOCK, NET, Ledger, digest, encode, require, signed, validate_header
+from .prekeys import PreKeyStore
+from .ratelimit import RateLimiter
 
 NODE_VERSION = "1.0.0"
 LIMIT = 300_000
 PAGE = 128
-MAX_PREKEY_ACCOUNTS = 1024
-MAX_OPKS_PER_ACCOUNT = 100
+DEFAULT_MAX_REORG = 64
 
 
 def wallet(directory):
@@ -38,7 +38,7 @@ def fetch(peer, path):
         return json.loads(data)
 
 
-def sync(chain, peer):
+def sync(chain, peer, max_reorg=DEFAULT_MAX_REORG):
     height = fetch(peer, "/info")["height"]
     with LOCK:
         ours = chain.headers.copy()
@@ -53,6 +53,8 @@ def sync(chain, peer):
         else:
             hi = mid-1
     common = lo
+    if max_reorg > 0 and len(ours) - common > max_reorg:
+        raise ValueError(f"reorg depth {len(ours) - common} exceeds max_reorg {max_reorg}")
     parent = digest(ours[lo-1]) if lo else GENESIS
     # Bound memory per attempt. A deep reorganisation is staged on disk.
     import tempfile
@@ -76,14 +78,21 @@ def sync(chain, peer):
 class Archive(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, chain, mib_hour):
+    def __init__(self, address, chain, mib_hour, prekeys_path=None, rate_limit_minute=120):
         self.chain = chain
         self.budget = mib_hour * 1024**2
         self.started = time.monotonic()
+        self.boot_time = time.monotonic()
         self.sent = 0
         self.relay = {}
-        self.prekeys = {}
+        self.relay_seq = 0
+        self.prekeys = PreKeyStore(prekeys_path or (chain.path.parent / "prekeys.sqlite"))
+        self.limiter = RateLimiter(rate_limit_minute)
         super().__init__(address, API)
+
+    def server_close(self):
+        super().server_close()
+        self.prekeys.close()
 
 
 class API(BaseHTTPRequestHandler):
@@ -140,22 +149,22 @@ class API(BaseHTTPRequestHandler):
                 result = chain.block(int(route[1]))
             elif len(route)==2 and route[0]=="relay" and HEX.fullmatch(route[1]):
                 now = time.monotonic()
-                result = [tx for expires,tx in self.server.relay.values()
+                result = [tx for expires,_seq,tx in self.server.relay.values()
                           if expires>now and tx[4]==route[1] and digest(tx) not in chain.state.seen][-4:]
             elif len(route) == 2 and route[0] == "balance" and HEX.fullmatch(route[1]):
                 result = chain.state.balances[route[1]]
-            elif len(route) == 2 and route[0] == "prekeys" and HEX.fullmatch(route[1]):
-                entry = self.server.prekeys.get(route[1])
-                require(entry is not None, "prekey bundle not found")
-                opk = entry["opks"].pop(0) if entry["opks"] else None
+            elif route == ["health"]:
                 result = {
-                    "address": route[1],
-                    "bundle": entry["bundle"],
-                    "oneTimePreKey": opk,
-                    "remainingOpks": len(entry["opks"]),
-                    "timestamp": entry["timestamp"],
-                    "signature": entry["signature"],
+                    "ok": True,
+                    "nodeVersion": NODE_VERSION,
+                    "uptimeSeconds": int(time.monotonic() - self.server.boot_time),
+                    "height": len(chain.headers),
+                    "tip": chain.tip,
+                    "prekeyAccounts": self.server.prekeys.count(),
+                    "relayQueue": len(self.server.relay),
                 }
+            elif len(route) == 2 and route[0] == "prekeys" and HEX.fullmatch(route[1]):
+                result = self.server.prekeys.fetch(route[1])
             else:
                 raise ValueError("unknown route")
         return result
@@ -164,33 +173,7 @@ class API(BaseHTTPRequestHandler):
         clean_path = path[3:] if path.startswith("/v1/") else path
         require(clean_path in {"/submit", "/relay", "/prekeys"}, "unknown route")
         if clean_path == "/prekeys":
-            require(isinstance(tx, dict), "invalid prekey payload")
-            addr = tx.get("address")
-            bundle = tx.get("bundle")
-            opks = tx.get("oneTimePreKeys", [])
-            ts = tx.get("timestamp")
-            sig = tx.get("signature")
-            require(isinstance(addr, str) and HEX.fullmatch(addr), "invalid address")
-            require(isinstance(bundle, dict) and len(encode(bundle)) <= 8192, "invalid prekey bundle")
-            require(isinstance(opks, list) and len(opks) <= MAX_OPKS_PER_ACCOUNT, "invalid oneTimePreKeys")
-            require(type(ts) is int and ts > 0, "invalid timestamp")
-            require(isinstance(sig, str) and len(sig) == 128, "invalid signature")
-            try:
-                sig_bytes = bytes.fromhex(sig)
-                pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(addr))
-                pub.verify(sig_bytes, encode([NET, "prekeys", addr, ts, bundle, opks]))
-            except (ValueError, InvalidSignature) as exc:
-                raise ValueError("prekey signature verification failed") from exc
-            with LOCK:
-                while len(self.server.prekeys) >= MAX_PREKEY_ACCOUNTS and addr not in self.server.prekeys:
-                    self.server.prekeys.pop(next(iter(self.server.prekeys)))
-                self.server.prekeys[addr] = {
-                    "bundle": bundle,
-                    "opks": list(opks),
-                    "timestamp": ts,
-                    "signature": sig,
-                }
-            return {"ok": True, "address": addr, "opkCount": len(opks)}
+            return self.server.prekeys.publish(tx)
         require(tx != EMPTY, "local mining only")
         if clean_path == "/relay":
             require(len(encode(tx))<60000 and isinstance(tx,list) and len(tx)==7 and tx[1]=="put","invalid relay envelope")
@@ -199,7 +182,8 @@ class API(BaseHTTPRequestHandler):
                 chain.state.effects(tx,chain.reward_address)
                 while len(self.server.relay)>=256:
                     self.server.relay.pop(next(iter(self.server.relay)))
-                self.server.relay[digest(tx)]=(time.monotonic()+120,tx)
+                self.server.relay_seq += 1
+                self.server.relay[digest(tx)]=(time.monotonic()+120, self.server.relay_seq, tx)
             return {"id":digest(tx)}
         else:
             return {"id": self.server.chain.mine(tx)}
@@ -214,6 +198,10 @@ class API(BaseHTTPRequestHandler):
             self.reply({"error": str(exc)}, 400)
 
     def do_POST(self):
+        client_ip = self.client_address[0] if self.client_address else "unknown"
+        if not self.server.limiter.allow(client_ip):
+            self.reply({"error": "rate limit exceeded"}, 429)
+            return
         try:
             length = int(self.headers.get("Content-Length", "0"))
             require(0 < length <= LIMIT, "bad request size")
@@ -242,13 +230,29 @@ class API(BaseHTTPRequestHandler):
         parts = bytearray()
         last_read = time.monotonic()
         tip = self.server.chain.tip
+        subscribed_topics: set[str] = set()
+        last_relay_seq = self.server.relay_seq
         try:
             while time.monotonic() - last_read < 45:
                 with LOCK:
                     current = self.server.chain.tip
+                    new_relays = []
+                    if subscribed_topics and self.server.relay_seq > last_relay_seq:
+                        now = time.monotonic()
+                        for expires, seq, tx in self.server.relay.values():
+                            if seq > last_relay_seq and expires > now and tx[4] in subscribed_topics:
+                                new_relays.append((seq, tx))
+                        new_relays.sort(key=lambda item: item[0])
+                        last_relay_seq = self.server.relay_seq
                 if current != tip:
                     tip = current
                     status, notice = self.response({"event": "tip", "tip": tip})
+                    if status != 200:
+                        self.wfile.write(ws.send(CloseConnection(code=1008, reason="Bandwidth budget reached")))
+                        return
+                    self.wfile.write(ws.send(TextMessage(data=notice.decode())))
+                for _seq, tx in new_relays:
+                    status, notice = self.response({"event": "relay", "topic": tx[4], "tx": tx})
                     if status != 200:
                         self.wfile.write(ws.send(CloseConnection(code=1008, reason="Bandwidth budget reached")))
                         return
@@ -280,10 +284,17 @@ class API(BaseHTTPRequestHandler):
                                 req = json.loads(parts)
                                 require(isinstance(req, dict) and type(req.get("id")) is int, "invalid request")
                                 request_id = req["id"]
-                                path = req["path"]
-                                require(isinstance(path, str) and len(path) <= 128, "invalid path")
-                                value = self.write_route(path, req["body"]) if "body" in req else self.read_route(path)
-                                status, body = self.response(value)
+                                if "subscribe" in req:
+                                    topics = req["subscribe"]
+                                    require(isinstance(topics, list) and len(topics) <= 64, "invalid subscribe list")
+                                    require(all(isinstance(t, str) and HEX.fullmatch(t) for t in topics), "invalid topic")
+                                    subscribed_topics = set(topics)
+                                    status, body = self.response({"subscribed": len(subscribed_topics)})
+                                else:
+                                    path = req["path"]
+                                    require(isinstance(path, str) and len(path) <= 128, "invalid path")
+                                    value = self.write_route(path, req["body"]) if "body" in req else self.read_route(path)
+                                    status, body = self.response(value)
                             except (ValueError, TypeError, RecursionError, IndexError, KeyError) as exc:
                                 status, body = self.response({"error": str(exc)}, 400)
                             parts.clear()
@@ -308,6 +319,8 @@ def main():
     parser.add_argument("--upload-mib-hour", type=int, default=1024)
     parser.add_argument("--store", action="store_true", help="seal archival replicas and answer testnet challenges")
     parser.add_argument("--mine-seconds", type=float, default=0, help="interval for periodic empty PoW blocks")
+    parser.add_argument("--max-reorg", type=int, default=DEFAULT_MAX_REORG, help="maximum allowed fork reorg depth")
+    parser.add_argument("--rate-limit-minute", type=int, default=120, help="max POST requests per IP per minute (0 disables)")
     args = parser.parse_args()
     if args.reward_address is not None and not HEX.fullmatch(args.reward_address):
         parser.error("reward address must be a 64-character lowercase hex public key")
@@ -319,7 +332,13 @@ def main():
         chain.mine(EMPTY)
     if args.fund:
         chain.mine(signed(key, "pay", args.fund, str(args.amount)))
-    server = Archive((args.listen, args.port), chain, args.upload_mib_hour)
+    server = Archive(
+        (args.listen, args.port),
+        chain,
+        args.upload_mib_hour,
+        prekeys_path=args.data / "prekeys.sqlite",
+        rate_limit_minute=args.rate_limit_minute,
+    )
     peers = [p.rstrip("/") for p in args.peer]
     for peer in peers:
         require(urlparse(peer).scheme in {"http", "https"} and urlparse(peer).hostname, "invalid peer")

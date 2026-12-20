@@ -105,6 +105,53 @@ class NodeApiV1Tests(unittest.TestCase):
                 },
             )
         self.assertEqual(ctx.exception.code, 400)
+        ctx.exception.close()
+
+    def test_health_and_sqlite_prekey_persistence_across_restart(self):
+        key = Ed25519PrivateKey.generate()
+        addr = key.public_key().public_bytes_raw().hex()
+        bundle = {"identityKey": "aa" * 32, "signedPreKeyId": 7}
+        opks = [{"id": 1, "pub": "bb" * 32}]
+        ts = 1766220100
+        sig = key.sign(encode([NET, "prekeys", addr, ts, bundle, opks])).hex()
+        self._post(
+            "/v1/prekeys",
+            {
+                "address": addr,
+                "bundle": bundle,
+                "oneTimePreKeys": opks,
+                "timestamp": ts,
+                "signature": sig,
+            },
+        )
+        health = self._get("/v1/health")
+        self.assertTrue(health["ok"])
+        self.assertEqual(health["nodeVersion"], "1.0.0")
+        self.assertEqual(health["prekeyAccounts"], 1)
+
+        # Restart Archive on the same data directory and confirm SQLite prekeys survived
+        self.server.shutdown()
+        self.server.server_close()
+        self.server = Archive(("127.0.0.1", 0), self.chain, 1024)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+        fetched = self._get(f"/v1/prekeys/{addr}")
+        self.assertEqual(fetched["bundle"]["signedPreKeyId"], 7)
+        self.assertEqual(fetched["oneTimePreKey"]["id"], 1)
+
+    def test_rate_limiter_enforces_429(self):
+        self.server.limiter.max_per_minute = 2
+        for _ in range(2):
+            with self.assertRaises(HTTPError) as ctx:
+                self._post("/v1/prekeys", {})
+            self.assertEqual(ctx.exception.code, 400)
+            ctx.exception.close()
+        with self.assertRaises(HTTPError) as ctx:
+            self._post("/v1/prekeys", {})
+        self.assertEqual(ctx.exception.code, 429)
+        ctx.exception.close()
 
 
 if __name__ == "__main__":
