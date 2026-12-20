@@ -1,9 +1,9 @@
 # Aegis Node 1.0.0
 
-Decentralized proof-of-work archive node, WebSocket `/ws` relay, and Ed25519-verified X3DH/PQXDH PreKey directory for the [Aegis Messenger](https://aegis-messenger.github.io/aegis/) ecosystem.
+Decentralized proof-of-work archive node, WebSocket `/ws` relay, and Ed25519-verified X3DH/PQXDH PreKey directory for the [Aegis Messenger](https://aegis-messenger.github.io/) ecosystem.
 
 - **Client repository:** https://github.com/aegis-messenger/aegis-client
-- **Public node directory:** https://github.com/aegis-messenger/aegis-nodes
+- **Official Nodes Directory:** https://github.com/aegis-messenger/official-nodes
 - **Bots & plugin ecosystem:** https://github.com/aegis-messenger/aegis-bots
 - **License:** GNU AGPLv3 ([LICENSE](LICENSE))
 
